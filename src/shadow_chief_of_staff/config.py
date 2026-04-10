@@ -17,6 +17,8 @@ class Settings(BaseModel):
     queue_maxsize: int = Field(default=1000, ge=1)
     shutdown_timeout_seconds: float = Field(default=10.0, gt=0)
     log_level: str = "INFO"
+    routing_require_deterministic: bool = False
+    routing_allowed_providers: str = ""
     webhook_secret: str | None = Field(default=None, repr=False)
 
     @classmethod

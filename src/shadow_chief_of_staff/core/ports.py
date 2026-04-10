@@ -7,6 +7,7 @@ from typing import Any, Mapping, Protocol
 from uuid import UUID
 
 from shadow_chief_of_staff.core.context import ConversationSummary, IndexedEntry, Relation
+from shadow_chief_of_staff.core.intelligence import CandidateKind, CandidateStatus, CoordinationCandidate, FilterVerdict, PipelineResult
 from shadow_chief_of_staff.core.events import (
     NormalizedEvent,
     ProcessingStatus,
@@ -140,5 +141,27 @@ class ContextStore(Protocol):
     async def get_checkpoint(self, workspace_id: str) -> int: ...
 
     async def set_checkpoint(self, workspace_id: str, last_seq: int) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+class IntelligenceStore(Protocol):
+    async def save_result(self, result: PipelineResult, candidates: list[CoordinationCandidate]) -> bool: ...
+
+    async def get_result(self, workspace_id: str, event_id: UUID) -> PipelineResult | None: ...
+
+    async def list_results(
+        self, workspace_id: str, *, verdict: FilterVerdict | None = None, limit: int = 100
+    ) -> list[PipelineResult]: ...
+
+    async def list_candidates(
+        self,
+        workspace_id: str,
+        *,
+        status: CandidateStatus | None = None,
+        kind: CandidateKind | None = None,
+        event_id: UUID | None = None,
+        limit: int = 100,
+    ) -> list[CoordinationCandidate]: ...
 
     async def close(self) -> None: ...
