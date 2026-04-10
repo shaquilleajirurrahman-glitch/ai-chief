@@ -204,6 +204,16 @@ class SqliteIntelligenceStore:
 
         return await self._run(operation)
 
+    async def get_candidate(self, workspace_id: str, candidate_id: str) -> CoordinationCandidate | None:
+        def operation(conn: sqlite3.Connection) -> CoordinationCandidate | None:
+            row = conn.execute(
+                "SELECT * FROM coordination_candidates WHERE workspace_id=? AND candidate_id=?",
+                (workspace_id, candidate_id),
+            ).fetchone()
+            return _candidate(row) if row else None
+
+        return await self._run(operation)
+
     async def list_candidates(
         self,
         workspace_id: str,

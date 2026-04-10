@@ -20,3 +20,31 @@ class InvalidTransition(ScosError):
 
 class InvalidSignature(ScosError):
     pass
+
+
+class AuthorizationDenied(ScosError):
+    pass
+
+
+class DecisionNotFound(ScosError):
+    pass
+
+
+class StaleDecision(ScosError):
+    pass
+
+
+class DuplicateApproval(ScosError):
+    pass
+
+
+class PolicyBlocked(ScosError):
+    pass
+
+
+class RevalidationFailed(ScosError):
+    pass
+
+
+class ExecutionInProgress(ScosError):
+    pass

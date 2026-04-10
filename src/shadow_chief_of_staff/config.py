@@ -19,6 +19,14 @@ class Settings(BaseModel):
     log_level: str = "INFO"
     routing_require_deterministic: bool = False
     routing_allowed_providers: str = ""
+    policy_auto_action_types: str = ""
+    policy_calibrated_providers: str = ""
+    policy_min_auto_score: float = Field(default=0.9, ge=0, le=1)
+    decision_ttl_hours: float = Field(default=168.0, gt=0)
+    execution_timeout_seconds: float = Field(default=30.0, gt=0)
+    execution_lease_seconds: float = Field(default=60.0, gt=0)
+    followup_after_hours: float = Field(default=24.0, ge=0)
+    followup_deadline_window_hours: float = Field(default=24.0, ge=0)
     webhook_secret: str | None = Field(default=None, repr=False)
 
     @classmethod

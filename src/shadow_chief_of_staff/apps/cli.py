@@ -9,6 +9,7 @@ from uuid import UUID
 
 from shadow_chief_of_staff.application.runtime import build_runtime
 from shadow_chief_of_staff.config import Settings
+from shadow_chief_of_staff.core.decisions import Actor, Decision, DecisionStatus, FollowUpStatus, Role
 from shadow_chief_of_staff.core.errors import ScosError
 from shadow_chief_of_staff.core.events import ProcessingStatus
 from shadow_chief_of_staff.core.intelligence import CandidateKind, CandidateStatus, FilterVerdict
@@ -59,6 +60,82 @@ async def run_intel(runtime, args: argparse.Namespace) -> None:
                               "reasons": [reason.reason.value for reason in item.reasons]}))
 
 
+def decision_json(decision: Decision) -> str:
+    return json.dumps({
+        "decision_id": decision.decision_id, "status": decision.status.value, "version": decision.version,
+        "kind": decision.kind.value, "action_type": decision.action_type, "description": decision.description,
+        "conversation_id": decision.conversation_id, "candidate_id": decision.candidate_id,
+        "policy_outcome": decision.policy_outcome.value, "approved_by": decision.approved_by,
+        "executed_by": decision.executed_by, "expires_at": decision.expires_at.isoformat() if decision.expires_at else None,
+        "history": [{"to": t.to_status.value, "actor": t.actor_id, "at": t.at.isoformat(), "reason": t.reason}
+                    for t in decision.history],
+    })
+
+
+async def run_access(runtime, args: argparse.Namespace) -> None:
+    command = args.access_command
+    if command == "bootstrap":
+        print(json.dumps({"bootstrapped": await runtime.access.bootstrap(args.workspace, args.admin)}))
+        return
+    actor = Actor(args.actor, args.workspace)
+    if command == "grant":
+        print(json.dumps({"granted": await runtime.access.grant(actor, args.target, Role(args.role))}))
+    elif command == "revoke":
+        print(json.dumps({"revoked": await runtime.access.revoke(actor, args.target, Role(args.role))}))
+    elif command == "roles":
+        roles = await runtime.access.roles(actor, args.target)
+        print(json.dumps({"roles": sorted(role.value for role in roles)}))
+
+
+async def run_decisions(runtime, args: argparse.Namespace) -> None:
+    command = args.decision_command
+    if command == "register":
+        print(json.dumps((await runtime.decisions.register_candidates(args.workspace)).__dict__))
+        return
+    if command == "expire":
+        print(json.dumps({"expired": await runtime.decisions.expire_due(args.workspace)}))
+        return
+    if command == "auto":
+        print(json.dumps((await runtime.executor.run_autonomous(args.workspace)).__dict__))
+        return
+    actor = Actor(args.actor, args.workspace)
+    if command == "list":
+        status = DecisionStatus(args.status) if args.status else None
+        for decision in await runtime.decisions.list(actor, status):
+            print(decision_json(decision))
+    elif command == "show":
+        print(decision_json(await runtime.decisions.get(actor, args.decision_id)))
+    elif command == "review":
+        print(decision_json(await runtime.decisions.start_review(actor, args.decision_id, args.version, args.reason)))
+    elif command == "approve":
+        print(decision_json(await runtime.decisions.approve(actor, args.decision_id, args.version, args.reason)))
+    elif command == "reject":
+        print(decision_json(await runtime.decisions.reject(actor, args.decision_id, args.version, args.reason)))
+    elif command == "cancel":
+        print(decision_json(await runtime.decisions.cancel(actor, args.decision_id, args.version, args.reason)))
+    elif command == "execute":
+        report = await runtime.executor.execute(actor, args.decision_id)
+        print(json.dumps({"outcome": report.outcome, "detail": report.detail, "status": report.decision.status.value}))
+    elif command == "attempts":
+        for item in await runtime.executor.attempts(actor, args.decision_id):
+            print(json.dumps({"attempt": item.attempt, "actor": item.actor_id, "status": item.status.value, "error": item.error}))
+    elif command == "audit":
+        for record in await runtime.decisions.audit(actor, args.decision_id):
+            print(json.dumps({"at": record.at.isoformat(), "actor": record.actor_id, "action": record.action,
+                              "subject": record.subject_id, "outcome": record.outcome, "detail": record.detail}))
+
+
+async def run_followups(runtime, args: argparse.Namespace) -> None:
+    if args.followup_command == "evaluate":
+        print(json.dumps((await runtime.followups.evaluate(args.workspace)).__dict__))
+        return
+    status = FollowUpStatus(args.status) if args.status else None
+    for item in await runtime.followups.list(Actor(args.actor, args.workspace), status):
+        print(json.dumps({"followup_id": item.followup_id, "kind": item.kind.value, "status": item.status.value,
+                          "decision_id": item.decision_id, "candidate_id": item.candidate_id,
+                          "source_event_id": str(item.source_event_id), "reason": item.reason, "context": item.context}))
+
+
 async def run(args: argparse.Namespace, settings: Settings) -> int:
     runtime = build_runtime(settings)
     exit_code = 0
@@ -91,6 +168,12 @@ async def run(args: argparse.Namespace, settings: Settings) -> int:
             await run_context(runtime, args)
         elif args.command == "intel":
             await run_intel(runtime, args)
+        elif args.command == "access":
+            await run_access(runtime, args)
+        elif args.command == "decisions":
+            await run_decisions(runtime, args)
+        elif args.command == "followups":
+            await run_followups(runtime, args)
         elif args.command == "requeue":
             await runtime.replay.requeue_dead_letter(args.workspace, UUID(args.event_id))
             await runtime.drain()
@@ -134,6 +217,44 @@ def main(argv: list[str] | None = None) -> int:
         if name == "candidates":
             sub.add_argument("--status", choices=[v.value for v in CandidateStatus])
             sub.add_argument("--kind", choices=[v.value for v in CandidateKind])
+    access = commands.add_parser("access")
+    access_commands = access.add_subparsers(dest="access_command", required=True)
+    for name in ("bootstrap", "grant", "revoke", "roles"):
+        sub = access_commands.add_parser(name)
+        sub.add_argument("--workspace", required=True)
+        if name == "bootstrap":
+            sub.add_argument("--admin", required=True)
+        else:
+            sub.add_argument("--actor", required=True)
+        if name in ("grant", "revoke"):
+            sub.add_argument("--target", required=True)
+            sub.add_argument("--role", required=True, choices=[r.value for r in Role])
+        if name == "roles":
+            sub.add_argument("--target")
+    decisions = commands.add_parser("decisions")
+    decision_commands = decisions.add_subparsers(dest="decision_command", required=True)
+    for name in ("register", "expire", "auto", "list", "show", "review", "approve", "reject", "cancel", "execute", "attempts", "audit"):
+        sub = decision_commands.add_parser(name)
+        sub.add_argument("--workspace", required=True)
+        if name not in ("register", "expire", "auto"):
+            sub.add_argument("--actor", required=True)
+        if name == "list":
+            sub.add_argument("--status", choices=[v.value for v in DecisionStatus])
+        if name in ("show", "review", "approve", "reject", "cancel", "execute", "attempts"):
+            sub.add_argument("--decision-id", required=True)
+        if name == "audit":
+            sub.add_argument("--decision-id")
+        if name in ("review", "approve", "reject", "cancel"):
+            sub.add_argument("--version", type=int, required=name == "approve")
+            sub.add_argument("--reason")
+    followups = commands.add_parser("followups")
+    followup_commands = followups.add_subparsers(dest="followup_command", required=True)
+    for name in ("evaluate", "list"):
+        sub = followup_commands.add_parser(name)
+        sub.add_argument("--workspace", required=True)
+        if name == "list":
+            sub.add_argument("--actor", required=True)
+            sub.add_argument("--status", choices=[v.value for v in FollowUpStatus])
     for name in ("replay", "requeue"):
         sub = commands.add_parser(name)
         sub.add_argument("--workspace", required=True)

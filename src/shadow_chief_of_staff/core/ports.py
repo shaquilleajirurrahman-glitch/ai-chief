@@ -154,6 +154,8 @@ class IntelligenceStore(Protocol):
         self, workspace_id: str, *, verdict: FilterVerdict | None = None, limit: int = 100
     ) -> list[PipelineResult]: ...
 
+    async def get_candidate(self, workspace_id: str, candidate_id: str) -> CoordinationCandidate | None: ...
+
     async def list_candidates(
         self,
         workspace_id: str,
