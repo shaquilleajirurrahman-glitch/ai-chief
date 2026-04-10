@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from shadow_chief_of_staff.application.noise import normalize
 from shadow_chief_of_staff.application.policy import PolicyEngine
+from shadow_chief_of_staff.core.context import conversation_ref
 from shadow_chief_of_staff.core.decisions import Decision, PolicyEvaluation, PolicyOutcome
 from shadow_chief_of_staff.core.ports import EventStore, IntelligenceStore
 
@@ -40,6 +41,8 @@ class Revalidator:
             stored = found.get(span.event_id)
             if stored is None or stored.event.workspace_id != workspace_id:
                 problems.append(f"evidence_event_missing:{span.event_id}")
+            elif conversation_ref(stored.event).conversation_id != decision.conversation_id:
+                problems.append(f"evidence_outside_conversation:{span.event_id}")
             elif stored.event.content is None or normalize(span.quote) not in normalize(stored.event.content):
                 problems.append(f"evidence_quote_missing:{span.event_id}")
         return Revalidation(tuple(problems), evaluation)

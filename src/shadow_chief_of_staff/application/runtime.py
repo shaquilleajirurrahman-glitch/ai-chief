@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -10,6 +11,8 @@ from shadow_chief_of_staff.application.context import ContextService
 from shadow_chief_of_staff.application.decisions import DecisionService
 from shadow_chief_of_staff.application.execution import ExecutionService
 from shadow_chief_of_staff.application.followups import FollowUpService
+from shadow_chief_of_staff.application.ops import OpsService
+from shadow_chief_of_staff.application.recovery import RecoveryService
 from shadow_chief_of_staff.application.policy import PolicyConfig, PolicyEngine
 from shadow_chief_of_staff.application.revalidation import Revalidator
 from shadow_chief_of_staff.application.extraction import RuleBasedExtractor
@@ -19,12 +22,17 @@ from shadow_chief_of_staff.application.routing import ModelRouter
 from shadow_chief_of_staff.application.processor import EventHandler, EventProcessor
 from shadow_chief_of_staff.application.replay import ReplayService
 from shadow_chief_of_staff.config import Settings
-from shadow_chief_of_staff.core.decisions import ACTION_FOR_KIND, ActionAdapter, ActionSpec
+from shadow_chief_of_staff.core.auth import HmacTokenAuthenticator
+from shadow_chief_of_staff.core.decisions import ACTION_FOR_KIND, Actor, ActionAdapter, ActionSpec
+from shadow_chief_of_staff.core.errors import AuthenticationError
 from shadow_chief_of_staff.core.events import ProcessingContext
 from shadow_chief_of_staff.core.intelligence import ExtractionProvider, RoutingConstraints
 from shadow_chief_of_staff.core.ports import ContextStore, EventStore, IntelligenceStore
 from shadow_chief_of_staff.infrastructure.memory_queue import InMemoryEventQueue
 from shadow_chief_of_staff.infrastructure.local_ledger import LocalLedgerAdapter
+from shadow_chief_of_staff.infrastructure.metrics import Metrics
+from shadow_chief_of_staff.infrastructure.sqlite_maintenance import ensure_schema_version
+from shadow_chief_of_staff.infrastructure.sqlite_ops import SqliteOpsReader
 from shadow_chief_of_staff.infrastructure.sqlite_decision_store import SqliteDecisionStore
 from shadow_chief_of_staff.infrastructure.sqlite_followup_store import SqliteFollowUpStore
 from shadow_chief_of_staff.infrastructure.sqlite_context_store import SqliteContextStore
@@ -52,6 +60,16 @@ class Runtime:
     decisions: DecisionService
     executor: ExecutionService
     followups: FollowUpService
+    authenticator: HmacTokenAuthenticator | None
+    metrics: Metrics
+    ops_reader: SqliteOpsReader
+    ops: OpsService
+    recovery: RecoveryService
+
+    def authenticate(self, token: str | None) -> Actor:
+        if self.authenticator is None:
+            raise AuthenticationError("authentication is not configured")
+        return self.authenticator.authenticate(token)
 
     async def start(self) -> int:
         return await self.processor.start()
@@ -67,6 +85,7 @@ class Runtime:
         await self.decision_store.close()
         await self.followup_store.close()
         self.ledger.close()
+        await self.ops_reader.close()
 
 
 def build_runtime(
@@ -92,6 +111,9 @@ def build_runtime(
     decision_store = SqliteDecisionStore(settings.database_path)
     followup_store = SqliteFollowUpStore(settings.database_path)
     ledger = LocalLedgerAdapter(settings.database_path)
+    ensure_schema_version(settings.database_path)
+    metrics = Metrics()
+    ops_reader = SqliteOpsReader(settings.database_path)
     actions = ActionRegistry()
     for action_type in ACTION_FOR_KIND.values():
         actions.register(ActionSpec(action_type), ledger)
@@ -107,22 +129,36 @@ def build_runtime(
     )
     revalidator = Revalidator(store, intelligence_store, policy)
     decisions = DecisionService(
-        decision_store, store, intelligence_store, policy, revalidator, clock, settings.decision_ttl_hours
+        decision_store, store, intelligence_store, policy, revalidator, clock, settings.decision_ttl_hours, metrics
     )
 
     async def pipeline_handler(processing: ProcessingContext) -> None:
         workspace_id, event_id = processing.event.workspace_id, processing.event.event_id
-        await intelligence.process_event(workspace_id, event_id)
+        started = time.perf_counter()
+        result = await intelligence.process_event(workspace_id, event_id)
+        metrics.observe("pipeline_intelligence_seconds", time.perf_counter() - started)
+        if not result.reused:
+            metrics.incr("pipeline_events", verdict=result.verdict.value)
+            if result.candidate_ids:
+                metrics.incr("pipeline_candidates", len(result.candidate_ids))
+        started = time.perf_counter()
         await decisions.register_candidates(workspace_id, event_id)
+        metrics.observe("pipeline_registration_seconds", time.perf_counter() - started)
 
     queue = InMemoryEventQueue(maxsize=settings.queue_maxsize)
+    processor = EventProcessor(store, queue, handler or pipeline_handler, settings, metrics)
+    recovery = RecoveryService(store, queue, context, intelligence, intelligence_store, decision_store, decisions)
     return Runtime(
         settings=settings,
         store=store,
         queue=queue,
-        ingestion=IngestionService(store, queue, [WebhookAdapter(settings.webhook_secret)]),
+        ingestion=IngestionService(store, queue, [WebhookAdapter(
+            settings.webhook_secret,
+            require_timestamp=settings.webhook_require_timestamp,
+            tolerance_seconds=settings.webhook_tolerance_seconds,
+        )]),
         replay=ReplayService(store, queue),
-        processor=EventProcessor(store, queue, handler or pipeline_handler, settings),
+        processor=processor,
         context_store=context_store,
         context=context,
         intelligence_store=intelligence_store,
@@ -134,10 +170,19 @@ def build_runtime(
         decisions=decisions,
         executor=ExecutionService(
             decision_store, revalidator, actions, clock, settings.execution_timeout_seconds,
-            settings.execution_lease_seconds,
+            settings.execution_lease_seconds, metrics,
         ),
         followups=FollowUpService(
             decision_store, followup_store, intelligence_store, store, context, clock,
             settings.followup_after_hours, settings.followup_deadline_window_hours,
         ),
+        authenticator=(
+            HmacTokenAuthenticator(settings.auth_secret, max_ttl_seconds=settings.auth_max_token_ttl_seconds)
+            if settings.auth_secret
+            else None
+        ),
+        metrics=metrics,
+        ops_reader=ops_reader,
+        ops=OpsService(ops_reader, queue, processor, metrics, settings, clock),
+        recovery=recovery,
     )

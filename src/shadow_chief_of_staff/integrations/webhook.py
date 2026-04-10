@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 from datetime import datetime, timezone
+from typing import Callable
 from typing import Any, Mapping
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
@@ -39,6 +40,12 @@ class WebhookPayload(BaseModel):
     attributes: dict[AttributeKey, AttributeValue] = Field(default_factory=dict)
 
 
+def describe(error: ValidationError) -> str:
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item['loc']) or 'payload'}: {item['msg']}" for item in error.errors()[:10]
+    )
+
+
 def canonical_sha256(raw: Mapping[str, Any]) -> str:
     try:
         encoded = json.dumps(raw, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -51,24 +58,53 @@ def sign_body(secret: str, body: bytes) -> str:
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
+def sign_timestamped(secret: str, timestamp: int, body: bytes) -> str:
+    return sign_body(secret, f"{timestamp}.".encode() + body)
+
+
+MAX_BODY_BYTES = 1_048_576
+
+
 class WebhookAdapter:
     platform = "webhook"
     version = "1"
 
-    def __init__(self, secret: str | None = None) -> None:
+    def __init__(
+        self,
+        secret: str | None = None,
+        *,
+        require_timestamp: bool = False,
+        tolerance_seconds: int = 300,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
         self._secret = secret
+        self._require_timestamp = require_timestamp
+        self._tolerance = tolerance_seconds
+        self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
 
     def normalize_signed(
-        self, body: bytes, signature: str | None, *, received_at: datetime | None = None
+        self,
+        body: bytes,
+        signature: str | None,
+        *,
+        received_at: datetime | None = None,
+        timestamp: int | None = None,
     ) -> NormalizedEvent:
         if not self._secret:
             raise InvalidSignature("webhook secret is not configured")
-        if not signature or not hmac.compare_digest(sign_body(self._secret, body), signature):
+        if len(body) > MAX_BODY_BYTES:
+            raise InvalidPayload("body is too large")
+        if timestamp is None and self._require_timestamp:
+            raise InvalidSignature("timestamp is required")
+        expected = sign_body(self._secret, body) if timestamp is None else sign_timestamped(self._secret, timestamp, body)
+        if not signature or not hmac.compare_digest(expected, signature):
             raise InvalidSignature("signature mismatch")
+        if timestamp is not None and abs(self._clock() - timestamp) > self._tolerance:
+            raise InvalidSignature("timestamp outside the accepted window")
         try:
             raw = json.loads(body)
-        except json.JSONDecodeError as error:
-            raise InvalidPayload(f"body is not valid json: {error}") from error
+        except (json.JSONDecodeError, RecursionError, UnicodeDecodeError):
+            raise InvalidPayload("body is not valid json") from None
         if not isinstance(raw, dict):
             raise InvalidPayload("body must be a json object")
         return self.normalize(raw, received_at=received_at)
@@ -108,4 +144,4 @@ class WebhookAdapter:
                 ),
             )
         except ValidationError as error:
-            raise InvalidPayload(str(error)) from error
+            raise InvalidPayload(describe(error)) from None

@@ -164,6 +164,9 @@ class IntelligenceStore(Protocol):
         kind: CandidateKind | None = None,
         event_id: UUID | None = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[CoordinationCandidate]: ...
+
+    async def purge_derived(self, workspace_id: str, event_id: UUID, protected: set[str]) -> int: ...
 
     async def close(self) -> None: ...

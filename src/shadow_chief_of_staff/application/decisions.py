@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Callable
 from uuid import UUID
 
+from shadow_chief_of_staff.application.paging import collect
 from shadow_chief_of_staff.application.policy import PolicyEngine
 from shadow_chief_of_staff.application.revalidation import Revalidator
 from shadow_chief_of_staff.core.context import conversation_ref
@@ -19,10 +21,19 @@ from shadow_chief_of_staff.core.decisions import (
     Permission,
     PolicyOutcome,
 )
-from shadow_chief_of_staff.core.errors import AuthorizationDenied, DecisionNotFound, EventNotFound, PolicyBlocked
+from shadow_chief_of_staff.core.errors import (
+    AuthorizationDenied,
+    DecisionNotFound,
+    EventNotFound,
+    InvalidPayload,
+    PolicyBlocked,
+)
 from shadow_chief_of_staff.core.intelligence import CoordinationCandidate
 from shadow_chief_of_staff.core.ports import EventStore, IntelligenceStore
+from shadow_chief_of_staff.infrastructure.metrics import Metrics
 from shadow_chief_of_staff.infrastructure.sqlite_decision_store import SqliteDecisionStore
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -31,6 +42,17 @@ class RegisterSummary:
     auto_approved: int = 0
     blocked: int = 0
     existing: int = 0
+
+
+MAX_REASON_LENGTH = 500
+
+
+def clean_reason(reason: str | None) -> str | None:
+    if reason is None:
+        return None
+    if len(reason) > MAX_REASON_LENGTH:
+        raise InvalidPayload(f"reason exceeds {MAX_REASON_LENGTH} characters")
+    return "".join(ch for ch in reason if ch.isprintable() or ch in "\n\t")
 
 
 def decision_id_for(workspace_id: str, candidate_id: str) -> str:
@@ -47,7 +69,9 @@ class DecisionService:
         revalidator: Revalidator,
         clock: Callable[[], datetime],
         ttl_hours: float,
+        metrics: Metrics | None = None,
     ) -> None:
+        self._metrics = metrics or Metrics()
         self._store = store
         self._events = events
         self._intelligence = intelligence
@@ -107,11 +131,21 @@ class DecisionService:
     async def register_candidates(self, workspace_id: str, event_id: UUID | None = None) -> RegisterSummary:
         creator = Actor.system(workspace_id, "registry").actor_id
         counts = {"created": 0, "auto_approved": 0, "blocked": 0, "existing": 0}
-        for candidate in await self._intelligence.list_candidates(workspace_id, event_id=event_id, limit=1000):
+        candidates = await collect(
+            lambda limit, offset: self._intelligence.list_candidates(
+                workspace_id, event_id=event_id, limit=limit, offset=offset
+            )
+        )
+        for candidate in candidates:
             outcome, decision = await self._register_one(workspace_id, candidate, creator)
             counts[outcome] += 1
             if outcome == "created" and decision is not None and decision.status is DecisionStatus.APPROVED:
                 counts["auto_approved"] += 1
+        for name, value in counts.items():
+            if value:
+                self._metrics.incr(f"decisions_{name}", value)
+        if counts["created"] or counts["blocked"]:
+            logger.info("candidates registered", extra={"workspace_id": workspace_id, **{f"registered_{k}": v for k, v in counts.items()}})
         return RegisterSummary(**counts)
 
     async def propose(self, actor: Actor, candidate_id: str) -> Decision:
@@ -140,6 +174,7 @@ class DecisionService:
         return await self._store.list_audit(actor.workspace_id, subject_id=decision_id)
 
     async def start_review(self, actor: Actor, decision_id: str, expected_version: int | None = None, reason: str | None = None) -> Decision:
+        reason = clean_reason(reason)
         await self._authorize(actor, Permission.REVIEW, "decision", decision_id, "decision.under_review")
         return await self._store.transition(
             actor.workspace_id, decision_id, DecisionStatus.UNDER_REVIEW, actor, reason, expected_version,
@@ -147,6 +182,7 @@ class DecisionService:
         )
 
     async def approve(self, actor: Actor, decision_id: str, expected_version: int, reason: str | None = None) -> Decision:
+        reason = clean_reason(reason)
         await self._authorize(actor, Permission.APPROVE, "decision", decision_id, "decision.approved")
         decision = await self._store.get_decision(actor.workspace_id, decision_id)
         if decision is None:
@@ -159,19 +195,27 @@ class DecisionService:
                     {"problems": list(check.problems)}, self._clock(),
                 )
                 raise PolicyBlocked(f"approval blocked: {', '.join(check.problems)}")
-        return await self._store.transition(
+        result = await self._store.transition(
             actor.workspace_id, decision_id, DecisionStatus.APPROVED, actor, reason, expected_version,
             Permission.APPROVE, self._clock(),
         )
+        self._metrics.incr("decision_transitions", to="approved")
+        logger.info("decision approved", extra={"workspace_id": actor.workspace_id, "decision_id": decision_id, "actor_id": actor.actor_id})
+        return result
 
     async def reject(self, actor: Actor, decision_id: str, expected_version: int | None = None, reason: str | None = None) -> Decision:
+        reason = clean_reason(reason)
         await self._authorize(actor, Permission.REJECT, "decision", decision_id, "decision.rejected")
-        return await self._store.transition(
+        result = await self._store.transition(
             actor.workspace_id, decision_id, DecisionStatus.REJECTED, actor, reason, expected_version,
             Permission.REJECT, self._clock(),
         )
+        self._metrics.incr("decision_transitions", to="rejected")
+        logger.info("decision rejected", extra={"workspace_id": actor.workspace_id, "decision_id": decision_id, "actor_id": actor.actor_id})
+        return result
 
     async def cancel(self, actor: Actor, decision_id: str, expected_version: int | None = None, reason: str | None = None) -> Decision:
+        reason = clean_reason(reason)
         await self._authorize(actor, Permission.CANCEL, "decision", decision_id, "decision.cancelled")
         return await self._store.transition(
             actor.workspace_id, decision_id, DecisionStatus.CANCELLED, actor, reason, expected_version,

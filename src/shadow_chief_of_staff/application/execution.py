@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
@@ -26,7 +28,11 @@ from shadow_chief_of_staff.core.errors import (
     RevalidationFailed,
     ScosError,
 )
+from shadow_chief_of_staff.application.paging import collect
+from shadow_chief_of_staff.infrastructure.metrics import Metrics
 from shadow_chief_of_staff.infrastructure.sqlite_decision_store import SqliteDecisionStore, execution_key_for
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -53,7 +59,9 @@ class ExecutionService:
         clock: Callable[[], datetime],
         timeout_seconds: float,
         lease_seconds: float,
+        metrics: Metrics | None = None,
     ) -> None:
+        self._metrics = metrics or Metrics()
         self._store = store
         self._revalidator = revalidator
         self._actions = actions
@@ -66,6 +74,11 @@ class ExecutionService:
             decision.workspace_id, decision.decision_id, DecisionStatus.FAILED,
             Actor.system(decision.workspace_id, "revalidation"), "revalidation failed: " + ", ".join(problems)[:300],
             None, None, self._clock(),
+        )
+        self._metrics.incr("execution_revalidation_failed")
+        logger.warning(
+            "execution revalidation failed",
+            extra={"workspace_id": decision.workspace_id, "decision_id": decision.decision_id, "problems": ", ".join(problems)[:300]},
         )
         return RevalidationFailed(", ".join(problems))
 
@@ -127,6 +140,7 @@ class ExecutionService:
         )
         error: str | None = None
         result: dict | None = None
+        started = time.perf_counter()
         try:
             adapter_outcome = await asyncio.wait_for(adapter.execute(request), self._timeout)
         except asyncio.TimeoutError:
@@ -141,13 +155,25 @@ class ExecutionService:
                 status, error = ExecutionStatus.FAILED, f"adapter did not confirm success: {adapter_outcome.detail}"[:500]
         final = await self._store.finish_execution(workspace_id, decision_id, attempt, actor, status, error, result, self._clock())
         stored = await self._store.get_execution(workspace_id, decision_id)
+        self._metrics.incr("executions", outcome=status.value)
+        self._metrics.observe("execution_seconds", time.perf_counter() - started)
+        logger.info(
+            "execution finished",
+            extra={"workspace_id": workspace_id, "decision_id": decision_id, "actor_id": actor.actor_id,
+                   "outcome": status.value, "attempt": attempt},
+        )
         return ExecutionReport(final, stored, status.value, error or "")
 
-    async def run_autonomous(self, workspace_id: str, limit: int = 100) -> AutonomySummary:
+    async def run_autonomous(self, workspace_id: str) -> AutonomySummary:
         system = Actor.system(workspace_id, "autonomy")
         expired = len(await self._store.expire_due(workspace_id, self._clock()))
         executed = failed = 0
-        for decision in await self._store.list_decisions(workspace_id, status=DecisionStatus.APPROVED, limit=limit):
+        approved = await collect(
+            lambda limit, offset: self._store.list_decisions(
+                workspace_id, status=DecisionStatus.APPROVED, limit=limit, offset=offset
+            )
+        )
+        for decision in approved:
             if decision.approved_by is None or not decision.approved_by.startswith(SYSTEM_PREFIX):
                 continue
             try:

@@ -8,6 +8,7 @@ from typing import Callable
 from uuid import UUID
 
 from shadow_chief_of_staff.application.context import ContextService
+from shadow_chief_of_staff.application.paging import collect
 from shadow_chief_of_staff.core.context import conversation_ref
 from shadow_chief_of_staff.core.decisions import (
     PENDING_REVIEW,
@@ -88,11 +89,15 @@ class FollowUpService:
 
     async def evaluate(self, workspace_id: str, now: datetime | None = None) -> FollowUpSummary:
         now = now or self._clock()
-        decisions = await self._decisions.list_decisions(workspace_id, limit=1000)
+        decisions = await collect(
+            lambda limit, offset: self._decisions.list_decisions(workspace_id, limit=limit, offset=offset)
+        )
         by_candidate = {decision.candidate_id: decision for decision in decisions}
         candidates = [
             candidate
-            for candidate in await self._intelligence.list_candidates(workspace_id, limit=1000)
+            for candidate in await collect(
+                lambda limit, offset: self._intelligence.list_candidates(workspace_id, limit=limit, offset=offset)
+            )
             if candidate.status is not CandidateStatus.REJECTED
         ]
         found = await self._events.get_many(workspace_id, list({c.draft.source_event_id for c in candidates}))

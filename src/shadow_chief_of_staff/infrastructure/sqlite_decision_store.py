@@ -36,6 +36,7 @@ from shadow_chief_of_staff.core.errors import (
     StaleDecision,
 )
 from shadow_chief_of_staff.core.intelligence import CandidateKind
+from shadow_chief_of_staff.infrastructure.logging import correlation_id
 
 T = TypeVar("T")
 
@@ -184,10 +185,14 @@ class SqliteDecisionStore:
 
     @staticmethod
     def _audit(conn, workspace_id, now, actor_id, action, subject_type, subject_id, outcome, detail=None) -> None:
+        detail = dict(detail or {})
+        trace = correlation_id.get()
+        if trace is not None:
+            detail.setdefault("correlation_id", trace)
         conn.execute(
             "INSERT INTO audit_log (workspace_id, at, actor_id, action, subject_type, subject_id, outcome, detail_json)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (workspace_id, ts(now), actor_id, action, subject_type, subject_id, outcome, json.dumps(detail or {})),
+            (workspace_id, ts(now), actor_id, action, subject_type, subject_id, outcome, json.dumps(detail)),
         )
 
     @staticmethod
@@ -365,17 +370,28 @@ class SqliteDecisionStore:
 
         return await self._run(operation)
 
+    async def candidate_ids_for_event(self, workspace_id: str, event_id: UUID) -> set[str]:
+        def operation(conn) -> set[str]:
+            rows = conn.execute(
+                "SELECT candidate_id FROM decisions WHERE workspace_id=? AND source_event_id=?",
+                (workspace_id, str(event_id)),
+            ).fetchall()
+            return {row["candidate_id"] for row in rows}
+
+        return await self._run(operation)
+
     async def list_decisions(
-        self, workspace_id: str, *, status: DecisionStatus | None = None, limit: int = 100
+        self, workspace_id: str, *, status: DecisionStatus | None = None, limit: int = 100, offset: int = 0
     ) -> list[Decision]:
         def operation(conn) -> list[Decision]:
             clauses, args = ["workspace_id=?"], [workspace_id]
             if status is not None:
                 clauses.append("status=?")
                 args.append(status.value)
-            args.append(max(1, min(limit, 1000)))
+            args.extend([max(1, min(limit, 1000)), max(0, offset)])
             rows = conn.execute(
-                f"SELECT * FROM decisions WHERE {' AND '.join(clauses)} ORDER BY created_at, decision_id LIMIT ?", args
+                f"SELECT * FROM decisions WHERE {' AND '.join(clauses)} ORDER BY created_at, decision_id LIMIT ? OFFSET ?",
+                args,
             ).fetchall()
             return [self._decision(conn, row) for row in rows]
 

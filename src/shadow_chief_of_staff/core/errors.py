@@ -48,3 +48,11 @@ class RevalidationFailed(ScosError):
 
 class ExecutionInProgress(ScosError):
     pass
+
+
+class AuthenticationError(ScosError):
+    pass
+
+
+class ConfigurationError(ScosError):
+    pass

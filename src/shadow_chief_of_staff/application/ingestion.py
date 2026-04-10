@@ -36,12 +36,18 @@ class IngestionService:
         return await self.ingest(adapter.normalize(raw, received_at=received_at))
 
     async def ingest_signed(
-        self, platform: str, body: bytes, signature: str | None, *, received_at: datetime | None = None
+        self,
+        platform: str,
+        body: bytes,
+        signature: str | None,
+        *,
+        received_at: datetime | None = None,
+        timestamp: int | None = None,
     ) -> IngestResult:
         adapter = self._adapters.get(platform)
         if adapter is None or not hasattr(adapter, "normalize_signed"):
             raise UnknownAdapter(platform)
-        return await self.ingest(adapter.normalize_signed(body, signature, received_at=received_at))
+        return await self.ingest(adapter.normalize_signed(body, signature, received_at=received_at, timestamp=timestamp))
 
     async def ingest(self, event: NormalizedEvent) -> IngestResult:
         inserted = await self._store.insert_if_absent(event)

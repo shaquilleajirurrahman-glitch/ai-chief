@@ -11,6 +11,7 @@ from shadow_chief_of_staff.application.actions import ActionRegistry
 from shadow_chief_of_staff.application.policy import PolicyConfig, PolicyEngine
 from shadow_chief_of_staff.application.runtime import build_runtime
 from shadow_chief_of_staff.core.context import conversation_ref
+from shadow_chief_of_staff.core.auth import HmacTokenAuthenticator
 from shadow_chief_of_staff.core.decisions import (
     ACTION_FOR_KIND,
     TRANSITIONS,
@@ -28,6 +29,7 @@ from shadow_chief_of_staff.core.decisions import (
     Role,
 )
 from shadow_chief_of_staff.core.errors import (
+    AuthenticationError,
     AuthorizationDenied,
     DecisionNotFound,
     DuplicateApproval,
@@ -130,8 +132,14 @@ async def make(settings):
         await runtime.shutdown()
 
 
+AUTH = HmacTokenAuthenticator("k" * 32)
+
+
 def A(name, workspace="ws-a"):
-    return Actor(name, workspace)
+    try:
+        return AUTH.authenticate(AUTH.issue(name, workspace))
+    except AuthenticationError:
+        return Actor(name, workspace)
 
 
 async def setup_roles(rt, workspace="ws-a"):
@@ -313,7 +321,7 @@ async def test_rbac_denies_by_default_and_enforces_each_permission(make):
         with pytest.raises(AuthorizationDenied):
             await rt.decisions.list(A(who))
     with pytest.raises(AuthorizationDenied):
-        await rt.decisions.list(Actor("alice", ""))
+        await rt.decisions.list(A("alice", ""))
     assert [d.decision_id for d in await rt.decisions.list(A("vic"))] == [decision.decision_id]
     for who in ("vic", "pat", "bob", "rev"):
         with pytest.raises(AuthorizationDenied):
@@ -360,10 +368,10 @@ async def test_cross_workspace_access_is_impossible(make):
         await rt.decisions.approve(A("alice", "ws-b"), a.decision_id, a.version)
     with pytest.raises(DecisionNotFound):
         await rt.decision_store.transition("ws-b", a.decision_id, DecisionStatus.REJECTED, A("alice", "ws-b"), None, None, Permission.REJECT, BASE)
-    carol = Actor("carol", "ws-b")
+    carol = A("carol", "ws-b")
     await rt.access.grant(A("root", "ws-b"), "carol", Role.ADMIN)
     with pytest.raises(AuthorizationDenied):
-        await rt.decisions.approve(Actor("alice", "ws-c"), a.decision_id, a.version)
+        await rt.decisions.approve(A("alice", "ws-c"), a.decision_id, a.version)
     with pytest.raises(AuthorizationDenied):
         await rt.decision_store.transition("ws-a", a.decision_id, DecisionStatus.APPROVED, carol, None, None, Permission.APPROVE, BASE)
     assert [d.decision_id for d in await rt.decisions.list(A("vic", "ws-b"))] == [b.decision_id]
@@ -478,7 +486,7 @@ async def test_execution_requires_approval_and_workspace_match(make):
     with pytest.raises(DecisionNotFound):
         await rt.executor.execute(A("bob", "ws-b"), decision.decision_id)
     with pytest.raises(AuthorizationDenied):
-        await rt.executor.execute(Actor("bob", "ws-c"), decision.decision_id)
+        await rt.executor.execute(A("bob", "ws-c"), decision.decision_id)
     assert rt.ledger.list_items("ws-a") == [] and rt.ledger.list_items("ws-b") == []
 
 
@@ -755,6 +763,7 @@ async def test_cli_stage3_workflow(tmp_path, monkeypatch, capsys):
     from shadow_chief_of_staff.apps.cli import main
 
     monkeypatch.setenv("SCOS_DATABASE_PATH", str(tmp_path / "cli.db"))
+    monkeypatch.setenv("SCOS_AUTH_SECRET", "c" * 32)
     line = json.dumps(raw_payload(source_event_id="a", content=TASK, thread_id="t", occurred_at=BASE.isoformat()))
     monkeypatch.setattr("sys.stdin", io.StringIO(line + "\n"))
 
@@ -762,19 +771,27 @@ async def test_cli_stage3_workflow(tmp_path, monkeypatch, capsys):
         code = await asyncio.to_thread(main, list(argv))
         return code, [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.strip()]
 
+    async def token(name, workspace="ws-a"):
+        return (await cli("auth", "issue", "--workspace", workspace, "--actor", name))[1][0]["token"]
+
     assert (await cli("ingest"))[0] == 0
     assert (await cli("access", "bootstrap", "--workspace", "ws-a", "--admin", "root"))[1] == [{"bootstrapped": True}]
-    await cli("access", "grant", "--workspace", "ws-a", "--actor", "root", "--target", "alice", "--role", "approver")
-    await cli("access", "grant", "--workspace", "ws-a", "--actor", "root", "--target", "bob", "--role", "executor")
-    code, [row] = await cli("decisions", "list", "--workspace", "ws-a", "--actor", "alice")
-    assert code == 1 or row["status"] == "proposed"
-    code, rows = await cli("decisions", "approve", "--workspace", "ws-a", "--actor", "bob", "--decision-id", row["decision_id"], "--version", "1")
+    root, alice, bob = await token("root"), await token("alice"), await token("bob")
+    await cli("access", "grant", "--workspace", "ws-a", "--token", root, "--target", "alice", "--role", "approver")
+    await cli("access", "grant", "--workspace", "ws-a", "--token", root, "--target", "bob", "--role", "executor")
+    code, [row] = await cli("decisions", "list", "--workspace", "ws-a", "--token", alice)
+    assert code == 0 and row["status"] == "proposed"
+    code, rows = await cli("decisions", "approve", "--workspace", "ws-a", "--token", bob, "--decision-id", row["decision_id"], "--version", "1")
     assert code == 1 and "error" in rows[0]
-    code, [approved_row] = await cli("decisions", "approve", "--workspace", "ws-a", "--actor", "alice", "--decision-id", row["decision_id"], "--version", "1")
+    code, rows = await cli("decisions", "list", "--workspace", "ws-a", "--token", "forged.token")
+    assert code == 1 and rows == [{"error": "invalid credential"}]
+    code, rows = await cli("decisions", "list", "--workspace", "ws-b", "--token", alice)
+    assert code == 1 and rows == [{"error": "invalid credential"}]
+    code, [approved_row] = await cli("decisions", "approve", "--workspace", "ws-a", "--token", alice, "--decision-id", row["decision_id"], "--version", "1")
     assert approved_row["status"] == "approved" and approved_row["approved_by"] == "alice"
-    code, [executed] = await cli("decisions", "execute", "--workspace", "ws-a", "--actor", "bob", "--decision-id", row["decision_id"])
+    code, [executed] = await cli("decisions", "execute", "--workspace", "ws-a", "--token", bob, "--decision-id", row["decision_id"])
     assert executed["outcome"] == "succeeded" and executed["status"] == "executed"
-    code, audit = await cli("decisions", "audit", "--workspace", "ws-a", "--actor", "alice", "--decision-id", row["decision_id"])
+    code, audit = await cli("decisions", "audit", "--workspace", "ws-a", "--token", alice, "--decision-id", row["decision_id"])
     assert [r["action"] for r in audit if r["outcome"] == "ok"][-1] == "decision.executed"
     code, [summary] = await cli("followups", "evaluate", "--workspace", "ws-a")
     assert code == 0 and "created" in summary

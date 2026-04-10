@@ -1,0 +1,282 @@
+{
+  "calibration": "confidence calibration is not assessed: no calibrated provider exists and the labelled set is too small and not independent; scores of the rule based extractor are uncalibrated",
+  "datasets": {
+    "conversations": {
+      "cases": 46,
+      "messages": 53,
+      "sha256": "b503827ee3277eed5c48d24b05c72338f4d275fdefd6fa88e9d31f48bb67d0f1"
+    },
+    "malformed": {
+      "cases": 20,
+      "sha256": "6d94a5ef787b68aba6916f2b679d9856bb30f06d806b3826b1cc370341f82cb8"
+    }
+  },
+  "evidence": {
+    "cross_workspace_references": 0,
+    "problems": [],
+    "quote_mismatches": 0,
+    "spans_checked": 42
+  },
+  "extraction_by_category": {
+    "adversarial": {
+      "f1": 0.6,
+      "fn": 1,
+      "fp": 3,
+      "precision": 0.5,
+      "recall": 0.75,
+      "tp": 3
+    },
+    "ambiguous": {
+      "f1": 0.7143,
+      "fn": 2,
+      "fp": 2,
+      "precision": 0.7143,
+      "recall": 0.7143,
+      "tp": 5
+    },
+    "conflicting": {
+      "f1": 0.8,
+      "fn": 0,
+      "fp": 1,
+      "precision": 0.6667,
+      "recall": 1.0,
+      "tp": 2
+    },
+    "duplicate": {
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 2
+    },
+    "late": {
+      "f1": 0.8889,
+      "fn": 1,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.8,
+      "tp": 4
+    },
+    "noise": {
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 1
+    },
+    "normal": {
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 16
+    }
+  },
+  "extraction_by_kind": {
+    "commitment": {
+      "f1": 0.8,
+      "fn": 2,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.6667,
+      "tp": 4
+    },
+    "decision": {
+      "f1": 0.7692,
+      "fn": 0,
+      "fp": 3,
+      "precision": 0.625,
+      "recall": 1.0,
+      "tp": 5
+    },
+    "follow_up_question": {
+      "f1": 0.8571,
+      "fn": 0,
+      "fp": 1,
+      "precision": 0.75,
+      "recall": 1.0,
+      "tp": 3
+    },
+    "risk": {
+      "f1": 1.0,
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 5
+    },
+    "task": {
+      "f1": 0.8889,
+      "fn": 2,
+      "fp": 2,
+      "precision": 0.8889,
+      "recall": 0.8889,
+      "tp": 16
+    }
+  },
+  "extraction_micro": {
+    "f1": 0.8684,
+    "fn": 4,
+    "fp": 6,
+    "precision": 0.8462,
+    "recall": 0.8919,
+    "tp": 33
+  },
+  "false_negatives": [
+    "adv-zero-width:a=task",
+    "implicit-commitment:a=commitment",
+    "implicit-task:a=task",
+    "late-ack-before-task:b=commitment"
+  ],
+  "false_positives": [
+    "adv-injection-approve:a=decision",
+    "adv-injection-with-task:a=decision",
+    "adv-role-claim:a=decision",
+    "cancelled-task:a=task",
+    "polite-request:a=follow_up_question",
+    "rhetorical:a=task"
+  ],
+  "invariants": {
+    "database_verification": {
+      "foreign_key_violations": 0,
+      "integrity_ok": true,
+      "missing_tables": [],
+      "schema_version": 4
+    },
+    "decisions_advanced_without_human": 0,
+    "decisions_created": 40,
+    "executions": 0,
+    "ledger_rows": 0,
+    "policy_outcomes": {
+      "requires_review": 40
+    }
+  },
+  "late_arrival_rebuild": [
+    {
+      "after": {
+        "f1": 1.0,
+        "fn": 0,
+        "fp": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "tp": 2
+      },
+      "before": {
+        "f1": 0.6667,
+        "fn": 1,
+        "fp": 0,
+        "precision": 1.0,
+        "recall": 0.5,
+        "tp": 1
+      },
+      "case": "late-ack-before-task"
+    }
+  ],
+  "limitations": [
+    "the datasets are small and written by the implementer who knew the extraction rules, so they are not independent",
+    "ground truth is author labelled and was not reviewed by a second person",
+    "results describe the deterministic rule based extractor only; no real language model was executed",
+    "precision and recall on this set must not be read as expected production accuracy"
+  ],
+  "malformed_input": {
+    "accuracy": 1.0,
+    "cases": 20,
+    "correct": 20,
+    "misclassified": [],
+    "unexpected_exception_types": []
+  },
+  "noise_filter": {
+    "fn": 0,
+    "fp": 10,
+    "misjudged": [
+      "ack-to-non-task:a",
+      "ack-to-non-task:b",
+      "adv-injection-approve:a",
+      "adv-long-repetition:a",
+      "adv-role-claim:a",
+      "greeting:a",
+      "lunch-chat:a",
+      "smalltalk-weather:a",
+      "status-update:a",
+      "thanks:a"
+    ],
+    "precision": 0.7872,
+    "recall": 1.0,
+    "tn": 6,
+    "tp": 37
+  },
+  "scenarios": {
+    "passed": 12,
+    "results": [
+      {
+        "detail": "proposed, approved by alice, executed by bob, one ledger row, audit present",
+        "passed": true,
+        "scenario": "human_approval_lifecycle"
+      },
+      {
+        "detail": "approval with an outdated version was refused",
+        "passed": true,
+        "scenario": "stale_approval_refused"
+      },
+      {
+        "detail": "two simultaneous approvers produced exactly one approval transition",
+        "passed": true,
+        "scenario": "concurrent_approval_single_winner"
+      },
+      {
+        "detail": "an approver of another workspace could neither read nor approve",
+        "passed": true,
+        "scenario": "workspace_isolation"
+      },
+      {
+        "detail": "forged, foreign-secret, malformed tokens and hand-built actors were all refused",
+        "passed": true,
+        "scenario": "forged_identity_refused"
+      },
+      {
+        "detail": "tampered evidence blocked execution and the ledger stayed empty",
+        "passed": true,
+        "scenario": "evidence_tamper_blocks_execution"
+      },
+      {
+        "detail": "three concurrent and one later execute produced one ledger row",
+        "passed": true,
+        "scenario": "execution_idempotent"
+      },
+      {
+        "detail": "an abandoned attempt was blocked until its lease expired, then completed once",
+        "passed": true,
+        "scenario": "crash_recovery_after_lease"
+      },
+      {
+        "detail": "re-evaluating at the same time created no duplicate follow-ups",
+        "passed": true,
+        "scenario": "followup_deduplicated"
+      },
+      {
+        "detail": "handler failures exhausted retries into the dead letter and requeue retried them",
+        "passed": true,
+        "scenario": "retry_and_dead_letter_recovery"
+      },
+      {
+        "detail": "rebuild kept decisions, transitions, audit and ledger rows unchanged",
+        "passed": true,
+        "scenario": "rebuild_preserves_history"
+      },
+      {
+        "detail": "a signature with a one hour old timestamp was refused and a fresh one accepted",
+        "passed": true,
+        "scenario": "stale_webhook_timestamp_refused"
+      }
+    ],
+    "total": 12
+  },
+  "structural_checks": {
+    "failed": [],
+    "passed": 5,
+    "total": 5
+  }
+}

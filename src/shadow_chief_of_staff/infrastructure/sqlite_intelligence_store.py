@@ -222,6 +222,7 @@ class SqliteIntelligenceStore:
         kind: CandidateKind | None = None,
         event_id: UUID | None = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[CoordinationCandidate]:
         def operation(conn: sqlite3.Connection) -> list[CoordinationCandidate]:
             clauses: list[str] = ["workspace_id=?"]
@@ -233,13 +234,32 @@ class SqliteIntelligenceStore:
             if event_id is not None:
                 clauses.append("event_id=?")
                 args.append(str(event_id))
-            args.append(max(1, min(limit, 1000)))
+            args.extend([max(1, min(limit, 1000)), max(0, offset)])
             rows = conn.execute(
                 f"SELECT * FROM coordination_candidates WHERE {' AND '.join(clauses)}"
-                " ORDER BY created_at, candidate_id LIMIT ?",
+                " ORDER BY created_at, candidate_id LIMIT ? OFFSET ?",
                 args,
             ).fetchall()
             return [_candidate(row) for row in rows]
+
+        return await self._run(operation)
+
+    async def purge_derived(self, workspace_id: str, event_id: UUID, protected: set[str]) -> int:
+        def operation(conn: sqlite3.Connection) -> int:
+            conn.execute(
+                "DELETE FROM pipeline_results WHERE workspace_id=? AND event_id=?", (workspace_id, str(event_id))
+            )
+            rows = conn.execute(
+                "SELECT candidate_id FROM coordination_candidates WHERE workspace_id=? AND event_id=?",
+                (workspace_id, str(event_id)),
+            ).fetchall()
+            removable = [row["candidate_id"] for row in rows if row["candidate_id"] not in protected]
+            for candidate_id in removable:
+                conn.execute(
+                    "DELETE FROM coordination_candidates WHERE workspace_id=? AND candidate_id=?",
+                    (workspace_id, candidate_id),
+                )
+            return len(removable)
 
         return await self._run(operation)
 

@@ -84,13 +84,23 @@ class SqliteFollowUpStore:
                     ),
                 )
                 created += cursor.rowcount
-            keys = [item.condition_key for item in active]
-            marks = ",".join("?" for _ in keys)
-            clause = f" AND condition_key NOT IN ({marks})" if keys else ""
-            resolved = conn.execute(
-                f"UPDATE follow_ups SET status='resolved', resolved_at=? WHERE workspace_id=? AND status='suggested'{clause}",
-                (ts(now), workspace_id, *keys),
-            ).rowcount
+            keys = {item.condition_key for item in active}
+            existing = [
+                row["condition_key"]
+                for row in conn.execute(
+                    "SELECT condition_key FROM follow_ups WHERE workspace_id=? AND status='suggested'", (workspace_id,)
+                )
+            ]
+            stale = [key for key in existing if key not in keys]
+            resolved = 0
+            for start in range(0, len(stale), 500):
+                chunk = stale[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                resolved += conn.execute(
+                    f"UPDATE follow_ups SET status='resolved', resolved_at=? WHERE workspace_id=? AND status='suggested'"
+                    f" AND condition_key IN ({marks})",
+                    (ts(now), workspace_id, *chunk),
+                ).rowcount
             return created, resolved
 
         return await self._run(operation)

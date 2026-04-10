@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Awaitable, Callable
 
 from shadow_chief_of_staff.config import Settings
 from shadow_chief_of_staff.core.events import ProcessingContext, QueueMessage
 from shadow_chief_of_staff.core.ports import EventQueue, EventStore, FailureOutcome
 from shadow_chief_of_staff.infrastructure.logging import correlation_id
+from shadow_chief_of_staff.infrastructure.metrics import Metrics
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +17,10 @@ EventHandler = Callable[[ProcessingContext], Awaitable[None]]
 
 
 class EventProcessor:
-    def __init__(self, store: EventStore, queue: EventQueue, handler: EventHandler, settings: Settings) -> None:
+    def __init__(
+        self, store: EventStore, queue: EventQueue, handler: EventHandler, settings: Settings, metrics: Metrics | None = None
+    ) -> None:
+        self._metrics = metrics or Metrics()
         self._store = store
         self._queue = queue
         self._handler = handler
@@ -74,13 +79,17 @@ class EventProcessor:
             if claim is None:
                 return
             context = ProcessingContext(event=claim.event, attempt=claim.attempt, replay_id=claim.replay_id)
+            started = time.perf_counter()
             try:
                 await self._handler(context)
             except asyncio.CancelledError:
                 await asyncio.shield(self._store.release(message))
                 raise
             except Exception as error:
-                outcome = await self._store.fail(message, f"{type(error).__name__}: {error}", self._settings.max_attempts)
+                error_text = f"{type(error).__name__}: {error}"[:300]
+                outcome = await self._store.fail(message, error_text, self._settings.max_attempts)
+                self._metrics.incr("handler_failures")
+                self._metrics.incr("events_dead_lettered" if outcome is FailureOutcome.DEAD_LETTER else "events_retried")
                 logger.warning(
                     "handler failed",
                     extra={
@@ -88,7 +97,7 @@ class EventProcessor:
                         "workspace_id": message.workspace_id,
                         "attempt": claim.attempt,
                         "outcome": outcome.value,
-                        "error": f"{type(error).__name__}: {error}",
+                        "error": error_text,
                     },
                 )
                 if outcome is FailureOutcome.DEAD_LETTER:
@@ -97,6 +106,8 @@ class EventProcessor:
                     return
                 continue
             await self._store.complete(message)
+            self._metrics.incr("events_processed", replay=claim.replay_id is not None)
+            self._metrics.observe("event_processing_seconds", time.perf_counter() - started)
             logger.info(
                 "event processed",
                 extra={

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -9,6 +10,8 @@ from uuid import UUID
 from shadow_chief_of_staff.core.intelligence import CandidateKind, CandidateStatus
 
 SYSTEM_PREFIX = "system:"
+ACTOR_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")
+_SEAL = object()
 
 
 class DecisionStatus(StrEnum):
@@ -79,18 +82,29 @@ def permissions_of(roles: set[Role] | frozenset[Role]) -> frozenset[Permission]:
 class Actor:
     actor_id: str
     workspace_id: str
-
-    @property
-    def is_system(self) -> bool:
-        return self.actor_id.startswith(SYSTEM_PREFIX)
+    _seal: object | None = field(default=None, repr=False, compare=False)
 
     @property
     def is_valid(self) -> bool:
-        return bool(self.actor_id.strip()) and bool(self.workspace_id.strip())
+        return (
+            self._seal is _SEAL
+            and bool(ACTOR_ID.match(self.actor_id))
+            and bool(self.workspace_id.strip())
+        )
+
+    @property
+    def is_system(self) -> bool:
+        return self.is_valid and self.actor_id.startswith(SYSTEM_PREFIX)
+
+    @classmethod
+    def verified(cls, actor_id: str, workspace_id: str) -> "Actor":
+        if actor_id.startswith(SYSTEM_PREFIX):
+            raise ValueError("system identities cannot be verified from outside")
+        return cls(actor_id, workspace_id, _SEAL)
 
     @classmethod
     def system(cls, workspace_id: str, name: str = "policy") -> "Actor":
-        return cls(f"{SYSTEM_PREFIX}{name}", workspace_id)
+        return cls(f"{SYSTEM_PREFIX}{name}", workspace_id, _SEAL)
 
 
 class PolicyOutcome(StrEnum):
