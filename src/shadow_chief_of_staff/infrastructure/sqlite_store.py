@@ -71,6 +71,7 @@ def _stored(row: sqlite3.Row) -> StoredEvent:
         last_error=row["last_error"],
         created_at=_parse(row["created_at"]),
         updated_at=_parse(row["updated_at"]),
+        seq=row["seq"],
     )
 
 
@@ -175,6 +176,30 @@ class SqliteEventStore:
             args.append(max(1, min(limit, 1000)))
             rows = conn.execute(
                 f"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY seq ASC LIMIT ?", args
+            ).fetchall()
+            return [_stored(row) for row in rows]
+
+        return await self._run(operation)
+
+    async def get_many(self, workspace_id: str, event_ids: list[UUID]) -> dict[UUID, StoredEvent]:
+        def operation(conn: sqlite3.Connection) -> dict[UUID, StoredEvent]:
+            found: dict[UUID, StoredEvent] = {}
+            for start in range(0, len(event_ids), 500):
+                chunk = [str(item) for item in event_ids[start : start + 500]]
+                marks = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"SELECT * FROM events WHERE workspace_id=? AND event_id IN ({marks})", [workspace_id, *chunk]
+                ).fetchall()
+                found.update({UUID(row["event_id"]): _stored(row) for row in rows})
+            return found
+
+        return await self._run(operation)
+
+    async def list_after_seq(self, workspace_id: str, after_seq: int, limit: int = 500) -> list[StoredEvent]:
+        def operation(conn: sqlite3.Connection) -> list[StoredEvent]:
+            rows = conn.execute(
+                "SELECT * FROM events WHERE workspace_id=? AND seq>? ORDER BY seq ASC LIMIT ?",
+                (workspace_id, after_seq, max(1, min(limit, 1000))),
             ).fetchall()
             return [_stored(row) for row in rows]
 
