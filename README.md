@@ -1,6 +1,6 @@
 # shadow chief of staff
 
-proyek ini adalah infrastruktur event untuk asisten "chief of staff". event masuk lewat webhook, disimpan di sqlite, lalu diproses untuk mencari hal penting seperti tugas, komitmen, risiko, keputusan, dan pertanyaan yang belum dijawab. hasilnya tidak langsung dieksekusi. hasilnya diajukan dulu sebagai keputusan yang harus disetujui manusia.
+ini proyek usil buat belajar gimana pesan dari chat bisa diolah jadi tugas, komitmen, risiko, dan keputusan. event masuk lewat webhook, disimpan di sqlite, lalu diproses buat nyari hal penting seperti tugas, komitmen, risiko, keputusan, dan pertanyaan yang belum dijawab. hasilnya tidak langsung dieksekusi. hasilnya diajukan dulu sebagai keputusan yang harus disetujui manusia.
 
 catatan penting: ini masih tahap awal. belum ada llm sama sekali. ekstraksinya murni rule based (keyword dan pola untuk cue bahasa indonesia dan inggris). aksi eksternal juga belum ada, yang ada cuma ledger lokal di tabel work_items.
 
